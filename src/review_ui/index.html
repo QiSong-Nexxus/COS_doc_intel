@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Document Intelligence Review</title><link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header><div><h1>Document Intelligence Review</h1><p>Review questions, generated answers, and source evidence.</p></div><div id="stats"></div></header>
+  <main>
+    <aside>
+      <div class="tabs"><button class="tab active" data-tab="questions">Questions</button><button class="tab" data-tab="documents">Documents</button></div>
+      <input id="search" type="search" placeholder="Filter questions…">
+      <div id="questions" class="list"></div><div id="documents" class="list hidden"></div>
+    </aside>
+    <section id="workspace"><div id="empty"><h2>Select a question</h2><p>Choose any question to review an existing answer or generate it from the indexed documents.</p></div></section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

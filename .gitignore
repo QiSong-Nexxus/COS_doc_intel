@@ -1,0 +1,17 @@
+# Secrets
+.env
+
+# Virtual environment
+.venv
+
+# Document data — PDFs and cached pipeline outputs (may contain PII)
+/data
+/output
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+
+# macOS
+.DS_Store
