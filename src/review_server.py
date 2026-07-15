@@ -17,21 +17,29 @@ import fitz
 from .answering import answer_question
 from .outline import parse_outline
 from .pipeline import build_index, load_index
-from .retrieval import Retriever
+from .retrieval import RetrievalConfig, Retriever
+from .web_collection import LinkedWebsiteCollector, WebCollector, collect_web_sources
 
 
 class ReviewApp:
     def __init__(self, data_dir: Path, outline: Path, output: Path, top_k: int,
-                 model: str | None, verify: bool):
+                 model: str | None, verify: bool,
+                 retrieval_config: RetrievalConfig | None = None,
+                 web_collector: WebCollector | None = None,
+                 chunk_tokens: int = 400, chunk_overlap: int = 50):
         self.data_dir = data_dir.resolve()
         self.output = output.resolve()
         self.output.mkdir(parents=True, exist_ok=True)
         cache = self.output / "chunks.jsonl"
-        self.chunks = load_index(cache) if cache.exists() else build_index(data_dir, output)[0]
+        self.chunks = load_index(cache) if cache.exists() else build_index(
+            data_dir, output, max_tokens=chunk_tokens,
+            overlap_tokens=chunk_overlap,
+        )[0]
         self.chunk_by_id = {chunk.id: chunk for chunk in self.chunks}
         self.questions = parse_outline(outline)
         self.question_by_id = {question.id: question for question in self.questions}
-        self.retriever = Retriever(self.chunks)
+        self.retriever = Retriever(self.chunks, retrieval_config)
+        self.web_collector = web_collector or LinkedWebsiteCollector()
         self.top_k = top_k
         self.model = model
         self.verify = verify
@@ -65,7 +73,11 @@ class ReviewApp:
         question = self.question_by_id.get(question_id)
         if not question: raise KeyError(f"Unknown question: {question_id}")
         sources = [chunk for chunk, _ in self.retriever.search(question, self.top_k)]
-        result = answer_question(question, sources, model=self.model, verify=self.verify).to_dict()
+        web_sources = collect_web_sources(question, self.web_collector)
+        result = answer_question(
+            question, sources, model=self.model, verify=self.verify,
+            web_sources=web_sources,
+        ).to_dict()
         with self.lock:
             self.answers[question_id] = result
             ordered = [self.answers[q.id] for q in self.questions if q.id in self.answers]
@@ -156,11 +168,32 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--top-k", type=int, default=8)
+    parser.add_argument("--chunk-tokens", type=int, default=400)
+    parser.add_argument("--chunk-overlap", type=int, default=50)
     parser.add_argument("--model")
     parser.add_argument("--no-verify", action="store_true")
+    parser.add_argument("--retrieval", choices=("hybrid", "bm25", "semantic"), default="hybrid")
+    parser.add_argument("--embedding-provider", default="sentence-transformers")
+    parser.add_argument("--embedding-model", default="all-MiniLM-L6-v2")
+    parser.add_argument("--vector-store", default="chroma")
+    parser.add_argument("--vector-store-path")
+    parser.add_argument("--bm25-weight", type=float, default=0.5)
+    parser.add_argument("--semantic-weight", type=float, default=0.5)
     parser.add_argument("--open", action="store_true", help="Open the UI in the default browser.")
     args = parser.parse_args()
-    app = ReviewApp(Path(args.data), Path(args.outline), Path(args.output), args.top_k, args.model, not args.no_verify)
+    retrieval_config = RetrievalConfig(
+        mode=args.retrieval,
+        embedding_provider=args.embedding_provider,
+        embedding_model=args.embedding_model,
+        vector_store_provider=args.vector_store,
+        vector_store_path=args.vector_store_path or Path(args.output) / "vector_store",
+        bm25_weight=args.bm25_weight,
+        semantic_weight=args.semantic_weight,
+    )
+    app = ReviewApp(Path(args.data), Path(args.outline), Path(args.output),
+                    args.top_k, args.model, not args.no_verify, retrieval_config,
+                    chunk_tokens=args.chunk_tokens,
+                    chunk_overlap=args.chunk_overlap)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app, Path(__file__).with_name("review_ui")))
     url = f"http://{args.host}:{args.port}"
     print(f"Review UI: {url} ({len(app.questions)} questions, {len({c.document for c in app.chunks})} documents)")

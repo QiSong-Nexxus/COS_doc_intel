@@ -13,6 +13,8 @@ class Question:
     question_type: str
     source_type: str
     answer_mode: str
+    data_source: str = "vendor document"
+    web_link: str = "N/A"
 
 
 @dataclass(slots=True)
@@ -33,9 +35,23 @@ class Chunk:
     headings: list[str] = field(default_factory=list)
     regions: list[SourceRegion] = field(default_factory=list)
     images: list[dict[str, Any]] = field(default_factory=list)
+    llm_summary: str | None = None
+    section: str | None = None
+    subsection: str | None = None
+    token_count: int = 0
+    previous_chunk_id: str | None = None
+    next_chunk_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(slots=True)
+class WebSource:
+    id: str
+    title: str
+    url: str
+    content: str
 
 
 @dataclass(slots=True)

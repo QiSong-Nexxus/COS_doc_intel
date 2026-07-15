@@ -7,12 +7,6 @@ from .models import Question
 
 
 SECTION_RE = re.compile(r"^## Section (\d+):\s*(.+?)\s*$")
-ROW_RE = re.compile(
-    r"^\|\s*(\d+\.\d+)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*(lookup|synthesis)\s*\|$",
-    re.IGNORECASE,
-)
-
-
 def parse_outline(path: str | Path) -> list[Question]:
     """Parse the pre-tagged Markdown question tables."""
     questions: list[Question] = []
@@ -24,15 +18,25 @@ def parse_outline(path: str | Path) -> list[Question]:
             section_number = int(heading.group(1))
             section = heading.group(2).strip()
             continue
-        row = ROW_RE.match(raw)
-        if not row:
+        columns = [column.strip() for column in raw.split("|")[1:-1]]
+        if len(columns) not in {5, 6, 7} or not re.fullmatch(r"\d+\.\d+", columns[0]):
             continue
-        text = re.sub(r"\*([^*]+)\*", r"\1", row.group(2)).strip()
+        question_id, text, question_type, source_type = columns[:4]
+        if len(columns) == 5:
+            data_source, web_link, answer_mode = "vendor document", "N/A", columns[4]
+        elif len(columns) == 6:
+            data_source, web_link, answer_mode = columns[4], "N/A", columns[5]
+        else:
+            data_source, web_link, answer_mode = columns[4:]
+        if answer_mode.lower() not in {"lookup", "synthesis"}:
+            continue
+        text = re.sub(r"\*([^*]+)\*", r"\1", text).strip()
         questions.append(
             Question(
-                id=row.group(1), section_number=section_number, section=section,
-                text=text, question_type=row.group(3).strip(),
-                source_type=row.group(4).strip(), answer_mode=row.group(5).lower(),
+                id=question_id, section_number=section_number, section=section,
+                text=text, question_type=question_type, source_type=source_type,
+                data_source=data_source.lower(), web_link=web_link,
+                answer_mode=answer_mode.lower(),
             )
         )
     if not questions:
