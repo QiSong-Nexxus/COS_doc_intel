@@ -38,7 +38,11 @@ class ReviewApp:
         self.chunk_by_id = {chunk.id: chunk for chunk in self.chunks}
         self.questions = parse_outline(outline)
         self.question_by_id = {question.id: question for question in self.questions}
-        self.retriever = Retriever(self.chunks, retrieval_config)
+        # The review UI intentionally uses local keyword retrieval only. Hybrid
+        # and semantic modes remain available through the batch CLI.
+        self.retriever = Retriever(
+            self.chunks, retrieval_config or RetrievalConfig(mode="bm25"),
+        )
         self.web_collector = web_collector or LinkedWebsiteCollector()
         self.top_k = top_k
         self.model = model
@@ -59,10 +63,23 @@ class ReviewApp:
     def payload(self) -> dict:
         documents: dict[str, dict] = {}
         for chunk in self.chunks:
-            entry = documents.setdefault(chunk.document, {"name": chunk.document, "chunks": 0, "pages": set()})
+            entry = documents.setdefault(chunk.document, {
+                "name": chunk.document, "chunks": 0, "pages": set(),
+                "sections": set(), "images": set(),
+            })
             entry["chunks"] += 1
             entry["pages"].update(chunk.pages)
-        docs = [{**value, "pages": sorted(value["pages"])} for value in documents.values()]
+            if chunk.section:
+                entry["sections"].add(chunk.section)
+            for image in chunk.images:
+                entry["images"].add((image.get("page"), image.get("xref"),
+                                     tuple(image.get("coordinates") or [])))
+        docs = [{
+            "name": value["name"], "chunks": value["chunks"],
+            "pages": sorted(value["pages"]),
+            "sections": sorted(value["sections"]),
+            "image_count": len(value["images"]),
+        } for value in documents.values()]
         return {
             "questions": [{**asdict(q), "has_answer": q.id in self.answers} for q in self.questions],
             "documents": sorted(docs, key=lambda item: item["name"].lower()),
@@ -172,26 +189,10 @@ def main() -> None:
     parser.add_argument("--chunk-overlap", type=int, default=50)
     parser.add_argument("--model")
     parser.add_argument("--no-verify", action="store_true")
-    parser.add_argument("--retrieval", choices=("hybrid", "bm25", "semantic"), default="hybrid")
-    parser.add_argument("--embedding-provider", default="sentence-transformers")
-    parser.add_argument("--embedding-model", default="all-MiniLM-L6-v2")
-    parser.add_argument("--vector-store", default="chroma")
-    parser.add_argument("--vector-store-path")
-    parser.add_argument("--bm25-weight", type=float, default=0.5)
-    parser.add_argument("--semantic-weight", type=float, default=0.5)
     parser.add_argument("--open", action="store_true", help="Open the UI in the default browser.")
     args = parser.parse_args()
-    retrieval_config = RetrievalConfig(
-        mode=args.retrieval,
-        embedding_provider=args.embedding_provider,
-        embedding_model=args.embedding_model,
-        vector_store_provider=args.vector_store,
-        vector_store_path=args.vector_store_path or Path(args.output) / "vector_store",
-        bm25_weight=args.bm25_weight,
-        semantic_weight=args.semantic_weight,
-    )
     app = ReviewApp(Path(args.data), Path(args.outline), Path(args.output),
-                    args.top_k, args.model, not args.no_verify, retrieval_config,
+                    args.top_k, args.model, not args.no_verify,
                     chunk_tokens=args.chunk_tokens,
                     chunk_overlap=args.chunk_overlap)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(app, Path(__file__).with_name("review_ui")))

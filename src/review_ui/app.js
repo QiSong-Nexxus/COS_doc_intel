@@ -1,9 +1,170 @@
-let state={questions:[],documents:[],answers:{},selected:null};
-const $=s=>document.querySelector(s); const esc=s=>String(s??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
-async function load(){const r=await fetch('/api/data');state=await r.json();$('#stats').textContent=`${state.documents.length} documents · ${state.questions.length} questions · ${Object.keys(state.answers).length} answered`;renderLists()}
-function renderLists(){const term=$('#search').value.toLowerCase();$('#questions').innerHTML=state.questions.filter(q=>(q.id+' '+q.text+' '+q.section).toLowerCase().includes(term)).map(q=>`<button class="item ${state.selected===q.id?'selected':''}" data-id="${q.id}"><div class="meta">${q.id} · ${esc(q.section)} <span class="badge">${q.answer_mode}</span>${state.answers[q.id]?'<span class="badge done">answered</span>':''}</div><div class="title">${esc(q.text)}</div></button>`).join('');$('#documents').innerHTML=state.documents.filter(d=>d.name.toLowerCase().includes(term)).map(d=>`<div class="item"><div class="title">${esc(d.name)}</div><div class="meta">${d.chunks} chunks · ${d.pages.length?d.pages.length+' pages':'non-PDF source'}</div></div>`).join('');document.querySelectorAll('#questions .item').forEach(x=>x.onclick=()=>select(x.dataset.id))}
-function select(id){state.selected=id;renderLists();renderQuestion()}
-function renderQuestion(){const q=state.questions.find(x=>x.id===state.selected),a=state.answers[q.id];$('#workspace').innerHTML=`<div class="panel"><div class="question-head"><div><div class="question-id">Question ${q.id}</div><h2>${esc(q.text)}</h2><div class="status">${esc(q.section)} · ${q.question_type} · ${q.answer_mode}</div></div><div class="actions"><button id="answerBtn">${a?'Answer again':'Answer question'}</button></div></div></div><div id="result">${a?answerHtml(a):'<div class="panel notice">No saved answer yet. Click “Answer question” to retrieve evidence and call the configured model.</div>'}</div>`;$('#answerBtn').onclick=answerCurrent}
-function answerHtml(a){const cites=(a.citations||[]).map((c,i)=>{const pages=c.pages||[];const image=pages.length&&c.document.toLowerCase().includes('.pdf')?`<img class="page-image" loading="lazy" alt="Highlighted source page" src="/api/source-page?chunk_id=${encodeURIComponent(c.chunk_id)}&page=${pages[0]}">`:'';return `<div class="citation"><h3>Reference ${i+1}</h3><div class="source">${esc(c.document)}${pages.length?' · page '+pages.join(', '):''}</div><div class="excerpt">${esc(c.excerpt)}</div>${image}</div>`}).join('');return `<div class="panel"><h3>Answer</h3><div class="answer">${esc(a.answer)||'<em>No answer returned.</em>'}</div><div class="status">Status: ${esc(a.status)} · Confidence: ${esc(a.confidence)}</div>${(a.caveats||[]).map(x=>`<p class="notice">${esc(x)}</p>`).join('')}</div><div class="panel"><h3>Source references</h3>${cites||'<p>No citations were returned.</p>'}</div>`}
-async function answerCurrent(){const btn=$('#answerBtn');btn.disabled=true;btn.textContent='Answering…';$('#result').innerHTML='<div class="panel notice">Retrieving source chunks and generating a grounded answer. This can take a minute.</div>';try{const r=await fetch('/api/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question_id:state.selected})});const a=await r.json();if(!r.ok)throw new Error(a.error||'Request failed');state.answers[state.selected]=a;const q=state.questions.find(x=>x.id===state.selected);q.has_answer=true;renderLists();renderQuestion()}catch(e){$('#result').innerHTML=`<div class="panel notice error">${esc(e.message)}</div>`;btn.disabled=false;btn.textContent='Try again'}}
-document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active',x===t));const q=t.dataset.tab==='questions';$('#questions').classList.toggle('hidden',!q);$('#documents').classList.toggle('hidden',q);$('#search').placeholder=q?'Filter questions…':'Filter documents…';renderLists()});$('#search').oninput=renderLists;load().catch(e=>{$('#workspace').innerHTML=`<div class="panel notice error">${esc(e.message)}</div>`});
+let state = {questions: [], documents: [], answers: {}, selected: null};
+
+const $ = selector => document.querySelector(selector);
+const esc = value => String(value ?? '').replace(/[&<>'"]/g, character => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+}[character]));
+const slug = value => String(value || '').toLowerCase().replace(/[^a-z]+/g, '-').replace(/^-|-$/g, '');
+const safeUrl = value => {
+  try {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
+  } catch (_) {
+    return '';
+  }
+};
+
+async function load() {
+  const response = await fetch('/api/data');
+  if (!response.ok) throw new Error('Unable to load review data.');
+  state = await response.json();
+  $('#stats').textContent = `${state.documents.length} documents · ${state.questions.length} questions · ${Object.keys(state.answers).length} answered`;
+  renderLists();
+}
+
+function sourceBadge(source) {
+  return `<span class="badge source-${slug(source)}">${esc(source || 'vendor document')}</span>`;
+}
+
+function renderLists() {
+  const term = $('#search').value.toLowerCase();
+  const source = $('#sourceFilter').value;
+  const questions = state.questions.filter(question => {
+    const searchable = `${question.id} ${question.text} ${question.section} ${question.data_source}`.toLowerCase();
+    return searchable.includes(term) && (!source || question.data_source === source);
+  });
+  $('#questions').innerHTML = questions.map(question => `
+    <button class="item ${state.selected === question.id ? 'selected' : ''}" data-id="${esc(question.id)}">
+      <div class="meta">${esc(question.id)} · ${esc(question.section)}</div>
+      <div class="list-badges">${sourceBadge(question.data_source)}<span class="badge">${esc(question.answer_mode)}</span>${state.answers[question.id] ? '<span class="badge done">answered</span>' : ''}</div>
+      <div class="title">${esc(question.text)}</div>
+    </button>`).join('') || '<p class="empty-list">No matching questions.</p>';
+
+  const documents = state.documents.filter(document => document.name.toLowerCase().includes(term));
+  $('#documents').innerHTML = documents.map(document => `
+    <div class="item document-item">
+      <div class="title">${esc(document.name)}</div>
+      <div class="meta">${document.chunks} chunks · ${document.pages.length ? `${document.pages.length} pages` : 'non-PDF source'} · ${document.sections.length} sections · ${document.image_count} image references</div>
+    </div>`).join('') || '<p class="empty-list">No matching documents.</p>';
+  document.querySelectorAll('#questions .item').forEach(item => {
+    item.onclick = () => select(item.dataset.id);
+  });
+}
+
+function select(id) {
+  state.selected = id;
+  renderLists();
+  renderQuestion();
+}
+
+function questionMetadata(question) {
+  const link = safeUrl(question.web_link);
+  const webLink = link
+    ? `<a href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(question.web_link)}</a>`
+    : `<span>${esc(question.web_link || 'N/A')}</span>`;
+  return `<div class="metadata-grid">
+    <div><span class="label">Section</span><span>${esc(question.section)}</span></div>
+    <div><span class="label">Question type</span><span>${esc(question.question_type)}</span></div>
+    <div><span class="label">Source modality</span><span>${esc(question.source_type)}</span></div>
+    <div><span class="label">Answer mode</span><span>${esc(question.answer_mode)}</span></div>
+    <div><span class="label">Data source</span>${sourceBadge(question.data_source)}</div>
+    <div><span class="label">Web link</span>${webLink}</div>
+  </div>`;
+}
+
+function renderQuestion() {
+  const question = state.questions.find(item => item.id === state.selected);
+  if (!question) return;
+  const answer = state.answers[question.id];
+  $('#workspace').innerHTML = `<div class="panel"><div class="question-head">
+    <div class="question-copy"><div class="question-id">Question ${esc(question.id)}</div><h2>${esc(question.text)}</h2>${questionMetadata(question)}</div>
+    <div class="actions"><button id="answerBtn">${answer ? 'Answer again' : 'Answer question'}</button></div>
+  </div></div><div id="result">${answer ? answerHtml(answer) : '<div class="panel notice">No saved answer yet. Click “Answer question” to retrieve evidence and call the configured model.</div>'}</div>`;
+  $('#answerBtn').onclick = answerCurrent;
+}
+
+function documentCitation(citation, index) {
+  const pages = citation.pages || [];
+  const isPdf = String(citation.document || '').toLowerCase().includes('.pdf');
+  const image = pages.length && isPdf
+    ? `<img class="page-image" loading="lazy" alt="Highlighted source page" src="/api/source-page?chunk_id=${encodeURIComponent(citation.chunk_id)}&page=${encodeURIComponent(pages[0])}">`
+    : '';
+  return `<div class="citation">
+    <div class="citation-title"><h3>Reference ${index + 1}</h3><span class="badge source-vendor-document">vendor document</span></div>
+    <div class="source">${esc(citation.document || 'Document source')}${pages.length ? ` · page ${pages.join(', ')}` : ''}</div>
+    ${citation.headings?.length ? `<div class="citation-path">${citation.headings.map(esc).join(' › ')}</div>` : ''}
+    <div class="excerpt">${esc(citation.excerpt)}</div>${image}
+  </div>`;
+}
+
+function webCitation(citation, index) {
+  const url = safeUrl(citation.url);
+  const source = url
+    ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(citation.title || url)}</a>`
+    : esc(citation.title || citation.url || 'Web source');
+  return `<div class="citation">
+    <div class="citation-title"><h3>Reference ${index + 1}</h3><span class="badge source-web-search">web search</span></div>
+    <div class="source">${source}</div><div class="excerpt">${esc(citation.excerpt)}</div>
+  </div>`;
+}
+
+function verificationHtml(verification) {
+  if (!verification || !Object.keys(verification).length) return '';
+  const supported = verification.supported;
+  return `<div class="panel"><h3>Verification</h3>
+    <div class="verification ${supported ? 'supported' : 'unsupported'}">${supported ? 'Source consistency check passed' : 'Source consistency issues found'}</div>
+    ${(verification.issues || []).length ? `<ul>${verification.issues.map(issue => `<li>${esc(issue)}</li>`).join('')}</ul>` : ''}
+  </div>`;
+}
+
+function answerHtml(answer) {
+  const citations = (answer.citations || []).map((citation, index) =>
+    citation.source_type === 'web' ? webCitation(citation, index) : documentCitation(citation, index)
+  ).join('');
+  return `<div class="panel"><h3>Answer</h3>
+    <div class="answer">${esc(answer.answer) || '<em>No answer returned.</em>'}</div>
+    <div class="answer-meta"><span class="badge status-${slug(answer.status)}">${esc(answer.status)}</span><span class="badge confidence-${slug(answer.confidence)}">${esc(answer.confidence)} confidence</span></div>
+    ${(answer.caveats || []).map(caveat => `<p class="notice">${esc(caveat)}</p>`).join('')}
+  </div>${verificationHtml(answer.verification)}
+  <div class="panel"><h3>Source references</h3>${citations || '<p>No citations were returned.</p>'}</div>`;
+}
+
+async function answerCurrent() {
+  const button = $('#answerBtn');
+  button.disabled = true;
+  button.textContent = 'Answering…';
+  $('#result').innerHTML = '<div class="panel notice">Retrieving document and linked web evidence, then generating a grounded answer. This can take a minute.</div>';
+  try {
+    const response = await fetch('/api/answer', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({question_id: state.selected})
+    });
+    const answer = await response.json();
+    if (!response.ok) throw new Error(answer.error || 'Request failed');
+    state.answers[state.selected] = answer;
+    state.questions.find(item => item.id === state.selected).has_answer = true;
+    renderLists();
+    renderQuestion();
+  } catch (error) {
+    $('#result').innerHTML = `<div class="panel notice error">${esc(error.message)}</div>`;
+    button.disabled = false;
+    button.textContent = 'Try again';
+  }
+}
+
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.onclick = () => {
+    document.querySelectorAll('.tab').forEach(item => item.classList.toggle('active', item === tab));
+    const showingQuestions = tab.dataset.tab === 'questions';
+    $('#questions').classList.toggle('hidden', !showingQuestions);
+    $('#documents').classList.toggle('hidden', showingQuestions);
+    $('#sourceFilter').classList.toggle('hidden', !showingQuestions);
+    $('#search').placeholder = showingQuestions ? 'Filter questions…' : 'Filter documents…';
+    renderLists();
+  };
+});
+$('#search').oninput = renderLists;
+$('#sourceFilter').onchange = renderLists;
+load().catch(error => {
+  $('#workspace').innerHTML = `<div class="panel notice error">${esc(error.message)}</div>`;
+});

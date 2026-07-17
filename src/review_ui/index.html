@@ -9,7 +9,15 @@
   <main>
     <aside>
       <div class="tabs"><button class="tab active" data-tab="questions">Questions</button><button class="tab" data-tab="documents">Documents</button></div>
-      <input id="search" type="search" placeholder="Filter questions…">
+      <div class="filters">
+        <input id="search" type="search" placeholder="Filter questions…">
+        <select id="sourceFilter" aria-label="Filter by data source">
+          <option value="">All data sources</option>
+          <option value="vendor document">Vendor document</option>
+          <option value="web search">Web search</option>
+          <option value="other">Other</option>
+        </select>
+      </div>
       <div id="questions" class="list"></div><div id="documents" class="list hidden"></div>
     </aside>
     <section id="workspace"><div id="empty"><h2>Select a question</h2><p>Choose any question to review an existing answer or generate it from the indexed documents.</p></div></section>
