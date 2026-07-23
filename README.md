@@ -4,7 +4,10 @@ This project ingests a local project data room, builds source-traceable document
 chunks, retrieves relevant evidence for a structured question outline, and uses a
 configured Gemini/Gemma model to generate cited answers. It supports optional LLM
 chunk summaries, hybrid BM25 and semantic retrieval, incremental local vector
-indexing, per-question web sources, answer verification, and a local review UI.
+indexing, TOC/bookmark-based PDF chunking, page-level visual classification, OCR
+for scanned pages, rendered PDF page images, optional VLM visual summaries,
+Gemini Google Search grounding for web-routed questions, answer verification, and
+a local review UI.
 
 ## Setup
 
@@ -21,21 +24,42 @@ Set the LLM credentials in `.env` or the shell:
 ```text
 GEMINI_API_KEY=your-api-key
 GEMINI_MODEL=optional-model-override
+GEMINI_SEARCH_MODEL=optional-google-search-model-override
+GEMINI_VISION_MODEL=optional-vision-model-override
+```
+
+OCR is enabled by default for PDF pages classified with `needs_ocr`. It uses
+PyMuPDF's Tesseract-backed OCR support, so Tesseract and language data must be
+installed locally for OCR text to be produced. Optional OCR settings:
+
+```text
+OCR_ENABLED=1
+OCR_LANGUAGE=eng
+OCR_DPI=200
+PAGE_IMAGE_DPI=160
+VISUAL_SUMMARY_MAX_PAGES=50
+VISUAL_ANSWER_MAX_IMAGES=3
 ```
 
 The embedding model is local and does not require an API key. The default
 Sentence Transformers model is downloaded on its first semantic retrieval run.
+For OCR on scanned pages, install the system Tesseract binary separately, for
+example with `brew install tesseract` on macOS.
 
 ## Quick start
 
 Run commands from the repository root:
 
 ```bash
-# Build chunks only; no answer-generation or embedding calls
+# Build chunks with page classification and OCR for scanned pages;
+# no answer-generation or embedding calls
 python -m src.main --index-only
 
 # Build chunks and generate an additional LLM summary for each chunk
 python -m src.main --index-only --llm-summaries
+
+# Build chunks, render visual pages, and generate VLM visual summaries
+python -m src.main --index-only --visual-summaries
 
 # Answer selected questions using hybrid retrieval
 python -m src.main --question 1.1 --question 6.1
@@ -47,8 +71,11 @@ python -m src.main
 python -m src.main --list-questions
 ```
 
-Use `--rebuild` when source documents or chunking settings change. Without it,
-the answering pipeline reuses `output/chunks.jsonl` when that cache exists.
+`--index-only` always writes a fresh `output/chunks.jsonl`. For answering runs,
+use `--rebuild` when source documents or chunking settings change; otherwise the
+answering pipeline reuses `output/chunks.jsonl` when that cache exists. Use
+`--rebuild --visual-summaries` when you want an answering run to refresh page
+images and VLM summaries after changing visual-processing settings.
 
 ## Supported inputs
 
@@ -65,20 +92,21 @@ Hidden files are ignored. Per-document failures are recorded in
 
 ## Hierarchical chunking
 
-PDF ingestion follows a seven-step hierarchy:
+PDF ingestion follows a TOC/bookmark-first hierarchy:
 
 1. Establish primary section boundaries from the PDF table of contents.
 2. Collect text blocks across all pages belonging to each section.
-3. Divide sections using nested TOC entries or visually detected subtitles.
-4. Split each subsection into token-sized chunks.
-5. Preserve paragraph and PDF text-block boundaries where possible.
-6. Add controlled overlap between adjacent chunks.
-7. Preserve hierarchy, source locations, images, token counts, and adjacency.
+3. Divide sections using nested TOC/bookmark entries when present.
+4. Classify each page for text, image, scanned, table-candidate, and visual needs.
+5. Run OCR for pages classified with `needs_ocr`.
+6. Split each section/subsection into token-sized chunks, preserving paragraph and
+   PDF text-block boundaries where possible.
+7. Add controlled overlap and preserve hierarchy, source locations, images, page
+   analysis, token counts, and adjacency.
 
-If a PDF has no TOC, the filename becomes its section. If a section has no
-detected subtitles, the complete section is treated as a single subsection before
-token splitting. Subtitle detection uses formatting signals such as font size,
-bold text, line count, and title-like length, so it remains heuristic for PDFs.
+If a PDF has no TOC, the filename becomes its section. Sections are not split by
+visually detected headings, captions, or callouts; only nested TOC/bookmark
+entries create subsections before token splitting.
 
 Non-PDF text is divided at paragraph boundaries and then split by the same token
 limit. Oversized individual blocks are split into overlapping token windows.
@@ -108,13 +136,22 @@ Each stored chunk includes fields such as:
   "headings": ["Grid Power", "Interconnection Capacity"],
   "regions": [],
   "images": [],
+  "page_analysis": [],
   "previous_chunk_id": "...",
   "next_chunk_id": "..."
 }
 ```
 
-`regions` retain page numbers, extracted text, and PDF bounding boxes so citations
-can be mapped back to the source page.
+`regions` retain page numbers, extracted text, region kind, and PDF bounding
+boxes so citations can be mapped back to the source page. Supported region kinds
+are `body_text`, `heading`, `caption`, `table_text`, `footer`,
+`image_placeholder`, `ocr_text`, and `visual_summary`. Current ingestion tags
+normal extracted content as `body_text`, TOC/bookmark-matching PDF blocks plus
+Markdown and DOCX heading-style paragraphs as `heading`, image-adjacent
+figure/table/exhibit-style labels as `caption`, repeated bottom PDF page
+furniture and DOCX footers as `footer`, image-only PDF page placeholders as
+`image_placeholder`, OCR output as `ocr_text`, and VLM page descriptions as
+`visual_summary`.
 
 ### Image handling
 
@@ -128,14 +165,102 @@ PDF images are currently represented as metadata:
 }
 ```
 
-A chunk receives metadata for images on every page represented by that chunk. If
-a PDF page contains images but no extractable text, ingestion creates an
-`[Image-only PDF page]` region so the page remains traceable.
+A chunk receives metadata for embedded PDF images on every page represented by
+that chunk. If a PDF page contains images but no extractable text, ingestion
+creates an `[Image-only PDF page]` region so the page remains traceable.
 
-The current pipeline does not extract image bytes, run OCR, generate visual
-descriptions, embed images, or send them to the answering model. Image metadata is
-therefore useful for source review and future visual processing, but image content
-does not currently contribute to retrieval or answers.
+Each PDF chunk also includes `page_analysis` entries for its pages. Page analysis
+records classify pages with kinds such as `text`, `image`, `scanned`,
+`table_candidate`, `visual_candidate`, `mixed`, and `empty`; record text/image
+area ratios, vector shape counts, and signals; and set `needs_ocr`,
+`needs_table_extraction`, and `needs_vlm` flags for downstream processors. OCR
+status fields record whether OCR was attempted, disabled, successful, returned no
+text, or failed.
+
+Pages where `needs_ocr` or `needs_vlm` is true are rendered to PNG files under
+`output/page_images/` during indexing, and the path is stored on the page's
+`page_analysis` entry. These rendered page images are reused by OCR/VLM
+processors and can be passed to the multimodal answer model for visual questions.
+
+For pages where `needs_ocr` is true, successful OCR creates searchable
+`ocr_text` regions that are included in chunk content and downstream retrieval.
+OCR is best for scanned text and labels where exact wording matters.
+
+When `--visual-summaries` is enabled, pages where `needs_vlm` is true are sent to
+the configured Gemini vision model and the resulting `visual_summary` regions are
+included in chunk content and downstream retrieval. VLM summaries are best for
+site plans, maps, electrical single-line diagrams, zoning exhibits, charts,
+aerial photos, constraint diagrams, and other pages where spatial relationships
+or visual interpretation matter.
+
+For answer generation, rendered page images are passed to the multimodal model
+when the question source modality is visual/Both or retrieved chunks contain
+`needs_vlm` pages. The prompt still includes text evidence and citation IDs, so
+the answer can cite the retrieved chunks while using images as visual evidence.
+The current pipeline does not extract embedded image bytes, create structured
+row/column table text, or embed images directly.
+
+### OCR processing
+
+OCR runs during PDF indexing, before chunks are written to `chunks.jsonl`.
+
+The OCR path is:
+
+1. Extract normal PDF text blocks first.
+2. Analyze each page in `src/page_analysis.py`.
+3. Mark pages as `needs_ocr` when they look scanned or image-heavy with little
+   extractable text.
+4. Render pages marked `needs_ocr` to PNG files under `output/page_images/`.
+5. Run PyMuPDF's Tesseract-backed `get_textpage_ocr(...)` on those pages.
+6. Convert OCR output into `SourceRegion` entries with `kind: "ocr_text"`.
+7. Append OCR text to the chunk content so it participates in retrieval,
+   summaries, citations, and downstream answering.
+8. Store OCR status and counts in each page's `page_analysis` record.
+
+The relevant output fields are:
+
+```json
+{
+  "page_analysis": [
+    {
+      "page": 12,
+      "page_kinds": ["image", "scanned", "visual_candidate"],
+      "needs_ocr": true,
+      "ocr_status": "success",
+      "ocr_text_chars": 1842,
+      "rendered_image_path": "output/page_images/example/page_012.png"
+    }
+  ],
+  "regions": [
+    {
+      "page": 12,
+      "kind": "ocr_text",
+      "text": "..."
+    }
+  ]
+}
+```
+
+OCR statuses are:
+
+- `not_needed` - page did not require OCR
+- `disabled` - `OCR_ENABLED=0`
+- `success` - OCR text was added to the chunk
+- `no_text` - OCR ran but returned no useful text
+- `failed` - OCR raised an error, usually because Tesseract is missing or the
+  requested language data is unavailable
+
+To rebuild the index and rerun OCR:
+
+```bash
+python -m src.main --index-only
+```
+
+For an answering run that should rebuild the cache first:
+
+```bash
+python -m src.main --rebuild
+```
 
 ## Chunk summaries
 
@@ -169,7 +294,8 @@ Questions come from `doc/outline_v1.md`. Each question has:
 Supported `Data Source` values are:
 
 - `vendor document` — answer primarily from the local data room
-- `web search` — supplement local chunks with the question's `Web Link`
+- `web search` — answer with Gemini Google Search grounding, using local
+  summaries only as project context
 - `other` — analysis, calculation, expert judgment, or stakeholder input
 
 Supported answer modes are `lookup` and `synthesis`. The parser remains compatible
@@ -177,20 +303,21 @@ with older outline tables that do not yet contain Data Source or Web Link column
 
 ## Per-question web collection
 
-For a question labeled `web search`, the pipeline reads its `Web Link` directly
-from the outline. It does not use a separate website command-line setting.
+For a question labeled `web search`, the pipeline sends the outline question to
+Gemini with the Google Search grounding tool enabled. Retrieved chunk summaries
+are included only to disambiguate the project, site, geography, utility, or
+jurisdiction. The local document chunks are not passed as answer evidence for
+web-routed questions.
 
-For a valid HTTP(S) link, the collector:
+The collector records Gemini grounding metadata as web citations, including the
+queries used, source titles, URLs, supported excerpts, and inline citation links
+inserted into the answer text.
 
-- downloads up to 5 MB with a 20-second timeout;
-- extracts readable text from HTML while ignoring scripts and styles;
-- extracts text from linked PDFs with `pypdf`;
-- records the final URL, page title, content, and a stable web source ID; and
-- supplies that evidence alongside retrieved vendor-document chunks.
+To smoke-test Google Search grounding outside the full pipeline, run:
 
-`sample link`, `N/A`, and other non-URL placeholders make no request. Web evidence
-can be cited in answers using its title and URL. This is direct linked-page
-collection, not a general-purpose search-engine implementation.
+```bash
+python llm/web_search_test.py
+```
 
 ## Hybrid retrieval
 
@@ -242,7 +369,7 @@ added as adapters without changing the hybrid ranking logic.
 
 ## Answer generation and verification
 
-The top retrieved chunks—and linked web evidence when applicable—are passed to
+The top retrieved chunks and web-grounded evidence when applicable are passed to
 the configured LLM. The model returns structured JSON containing:
 
 - answer text
@@ -274,16 +401,18 @@ The default `output/` directory contains:
 ```text
 output/
 ├── chunks.jsonl             # source-traceable chunk cache
-├── ingestion_errors.json    # ingestion and LLM-summary failures
+├── ingestion_errors.json    # ingestion, OCR, LLM-summary, and VLM-summary failures
+├── page_images/             # rendered PDF pages for OCR/VLM processing
 ├── vector_store/            # persistent local Chroma database
 ├── answers.jsonl            # incrementally rewritten answer records
 └── answers.json             # final answer array
 ```
 
-`chunks.jsonl` is created during indexing. Chroma is initialized when semantic or
-hybrid retrieval constructs a retriever; `--index-only` by itself does not build
-embeddings. Answers are written after every question so partial batch progress is
-retained.
+`chunks.jsonl` is created during indexing. `page_images/` is populated for PDF
+pages classified as needing OCR or VLM processing. Chroma is initialized when
+semantic or hybrid retrieval constructs a retriever; `--index-only` by itself
+does not build embeddings. Answers are written after every question so partial
+batch progress is retained.
 
 ## Review UI
 
@@ -314,42 +443,54 @@ python -m src.review_server --help
 ## Package structure
 
 - `src/main.py` — batch command-line entry point
-- `src/pipeline.py` — indexing, cache loading, retrieval, web collection, and answering
-- `src/ingest.py` — document extraction and hierarchical token chunking
+- `src/pipeline.py` — indexing, cache loading, retrieval, web search, and answering
+- `src/ingest.py` — document extraction, OCR integration, and TOC/bookmark chunking
 - `src/summarization.py` — optional per-chunk LLM summaries
 - `src/outline.py` — outline table parsing and question routing metadata
 - `src/retrieval.py` — BM25, semantic, and hybrid ranking
 - `src/semantic.py` — embedding and vector-store adapters
-- `src/web_collection.py` — per-question linked HTML/PDF collection
-- `src/answering.py` — structured answering, verification, and citation formatting
+- `src/page_analysis.py` — PDF page feature extraction and classification
+- `src/visual_summarization.py` — optional VLM summaries for rendered PDF pages
+- `src/web_collection.py` — Gemini Google Search grounding for web-routed questions
+- `src/answering.py` — structured text and multimodal answering, verification, and citation formatting
 - `src/models.py` — shared question, chunk, source, and answer data models
 - `src/review_server.py` — local review API and source-page rendering
 - `src/review_ui/` — browser review interface
-- `llm/llm_connection.py` — Gemini/Gemma client configuration
+- `llm/llm_connection.py` — Gemini/Gemma text, vision, and JSON client helpers
+- `llm/web_search_test.py` — standalone Gemini Google Search grounding smoke test
 
 The batch flow is:
 
 ```text
-documents ─▶ hierarchical chunking ─▶ optional LLM summaries ─▶ chunks.jsonl
-                                                            │
-outline ─▶ question routing ─▶ BM25 + Chroma semantic search│
-                 │                                          │
-                 └─ web-labeled question ─▶ linked web page │
-                                                            ▼
-                                  answer LLM ─▶ verification ─▶ answers
+documents ─▶ extraction ─▶ page analysis ─▶ OCR/rendered page images
+                         └───────────────▶ TOC/bookmark chunking
+                                            │
+                                            ├─ optional LLM summaries
+                                            ├─ optional VLM summaries
+                                            ▼
+                                      chunks.jsonl
+                                            │
+outline ─▶ question routing ─▶ BM25 + Chroma semantic search
+                 │                          │
+                 └─ web-labeled question ─▶ Gemini Google Search
+                                            │
+                                            ▼
+                         text/multimodal answer LLM ─▶ verification ─▶ answers
 ```
 
 ## Current limitations and next steps
 
-- PDF subtitle detection is heuristic and may confuse captions or callouts with
-  subtitles in unusual layouts.
+- PDFs without a TOC/bookmarks fall back to filename-level sectioning before
+  token splitting.
 - Table text is currently extracted as ordinary PDF text blocks rather than a
-  structured row/column representation.
-- Repeated headers, footers, watermarks, and duplicated text layers are not yet
-  systematically filtered.
-- Images are metadata-only; OCR and vision-language processing are not yet
-  implemented.
-- Web collection reads one configured link per question and does not crawl or run
-  a general web search.
+  structured row/column representation; table-like pages are only flagged as
+  `table_candidate`.
+- Repeated top/bottom headers and footers are filtered heuristically; watermarks
+  and duplicated text layers are not yet systematically filtered.
+- Embedded images are metadata-only; rendered PDF page images are saved for pages
+  needing OCR/VLM, OCR extracts text for scanned pages when Tesseract is
+  available, and VLM summaries are opt-in with `--visual-summaries`.
+- Web-routed questions use Gemini Google Search grounding. The pipeline records
+  returned grounding metadata, but does not crawl arbitrary sites itself.
 - LLM confidence is not yet calibrated from retrieval strength, citation coverage,
   or source agreement.

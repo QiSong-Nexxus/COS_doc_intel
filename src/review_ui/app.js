@@ -1,4 +1,5 @@
 let state = {questions: [], documents: [], answers: {}, selected: null};
+let renderVersion = 0;
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>'"]/g, character => ({
@@ -76,18 +77,21 @@ function renderQuestion() {
   const question = state.questions.find(item => item.id === state.selected);
   if (!question) return;
   const answer = state.answers[question.id];
+  const version = ++renderVersion;
   $('#workspace').innerHTML = `<div class="panel"><div class="question-head">
     <div class="question-copy"><div class="question-id">Question ${esc(question.id)}</div><h2>${esc(question.text)}</h2>${questionMetadata(question)}</div>
     <div class="actions"><button id="answerBtn">${answer ? 'Answer again' : 'Answer question'}</button></div>
-  </div></div><div id="result">${answer ? answerHtml(answer) : '<div class="panel notice">No saved answer yet. Click “Answer question” to retrieve evidence and call the configured model.</div>'}</div>`;
+  </div></div><div id="result">${answer ? answerHtml(answer, version) : '<div class="panel notice">No saved answer yet. Click “Answer question” to retrieve evidence and call the configured model.</div>'}</div>`;
+  $('#workspace').scrollTop = 0;
   $('#answerBtn').onclick = answerCurrent;
 }
 
-function documentCitation(citation, index) {
+function documentCitation(citation, index, version) {
   const pages = citation.pages || [];
   const isPdf = String(citation.document || '').toLowerCase().includes('.pdf');
+  const regionCount = (citation.coordinates || []).length;
   const image = pages.length && isPdf
-    ? `<img class="page-image" loading="lazy" alt="Highlighted source page" src="/api/source-page?chunk_id=${encodeURIComponent(citation.chunk_id)}&page=${encodeURIComponent(pages[0])}">`
+    ? `<div class="source-preview"><div class="preview-label">Page ${pages[0]} · ${regionCount} highlighted region${regionCount === 1 ? '' : 's'}</div><img class="page-image" alt="Highlighted source page" src="/api/source-page?chunk_id=${encodeURIComponent(citation.chunk_id)}&page=${encodeURIComponent(pages[0])}&render=${version}"></div>`
     : '';
   return `<div class="citation">
     <div class="citation-title"><h3>Reference ${index + 1}</h3><span class="badge source-vendor-document">vendor document</span></div>
@@ -117,9 +121,9 @@ function verificationHtml(verification) {
   </div>`;
 }
 
-function answerHtml(answer) {
+function answerHtml(answer, version) {
   const citations = (answer.citations || []).map((citation, index) =>
-    citation.source_type === 'web' ? webCitation(citation, index) : documentCitation(citation, index)
+    citation.source_type === 'web' ? webCitation(citation, index) : documentCitation(citation, index, version)
   ).join('');
   return `<div class="panel"><h3>Answer</h3>
     <div class="answer">${esc(answer.answer) || '<em>No answer returned.</em>'}</div>

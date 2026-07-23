@@ -2,5 +2,7 @@ google-genai
 python-dotenv
 pypdf
 pymupdf
+# OCR uses PyMuPDF's Tesseract bridge. Install the system tesseract binary
+# separately (for example: brew install tesseract).
 sentence-transformers
 chromadb

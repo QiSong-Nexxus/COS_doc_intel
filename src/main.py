@@ -27,6 +27,8 @@ def parser() -> argparse.ArgumentParser:
                    help="Ingest documents without answering questions.")
     p.add_argument("--llm-summaries", action="store_true",
                    help="Generate and cache an additional LLM summary for each chunk.")
+    p.add_argument("--visual-summaries", action="store_true",
+                   help="Generate and cache VLM summaries for pages flagged as visual.")
     p.add_argument("--retrieval", choices=("hybrid", "bm25", "semantic"),
                    default="hybrid", help="Chunk retrieval strategy (default: hybrid).")
     p.add_argument("--embedding-provider", default="sentence-transformers")
@@ -49,7 +51,9 @@ def main() -> None:
         chunks, errors = build_index(args.data, args.output,
                                      max_tokens=args.chunk_tokens,
                                      overlap_tokens=args.chunk_overlap,
-                                     llm_summaries=args.llm_summaries, model=args.model)
+                                     llm_summaries=args.llm_summaries,
+                                     visual_summaries=args.visual_summaries,
+                                     model=args.model)
         print(f"Indexed {len(chunks)} chunks; {len(errors)} document errors. Output: {Path(args.output).resolve()}")
         return
     answers = run(
@@ -57,6 +61,7 @@ def main() -> None:
         question_ids=set(args.question or []), top_k=args.top_k, model=args.model,
         verify=not args.no_verify, rebuild=args.rebuild,
         llm_summaries=args.llm_summaries,
+        visual_summaries=args.visual_summaries,
         chunk_tokens=args.chunk_tokens, chunk_overlap=args.chunk_overlap,
         retrieval_config=RetrievalConfig(
             mode=args.retrieval,

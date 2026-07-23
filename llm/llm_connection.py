@@ -17,6 +17,8 @@ Reference: https://ai.google.dev/gemini-api/docs/models
 """
 
 import os
+import mimetypes
+
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -24,6 +26,7 @@ from google.genai import types
 load_dotenv()
 
 DEFAULT_MODEL = "gemma-4-31b-it"
+DEFAULT_VISION_MODEL = "gemini-2.5-flash"
 
 _THINKING_MINIMAL = types.ThinkingConfig(thinking_level=types.ThinkingLevel.MINIMAL)
 
@@ -37,6 +40,28 @@ def get_client() -> genai.Client:
 
 def _resolve_model(model: str | None) -> str:
     return model or os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL
+
+
+def _resolve_vision_model(model: str | None) -> str:
+    return (
+        model
+        or os.environ.get("GEMINI_VISION_MODEL")
+        or os.environ.get("GEMINI_MODEL")
+        or DEFAULT_VISION_MODEL
+    )
+
+
+def _image_part(path: str) -> types.Part:
+    mime_type = mimetypes.guess_type(path)[0] or "image/png"
+    with open(path, "rb") as handle:
+        return types.Part.from_bytes(data=handle.read(), mime_type=mime_type)
+
+
+def _image_contents(prompt: str, image_paths: list[str]):
+    return [
+        types.Part.from_text(text=prompt),
+        *[_image_part(path) for path in image_paths],
+    ]
 
 
 def generate(prompt: str, model: str | None = None) -> str:
@@ -81,6 +106,49 @@ def generate_json(prompt: str, schema: dict, model: str | None = None) -> str:
     )
     if response.text is None:
         raise ValueError(f"Gemini ({_resolve_model(model)}) returned an empty response")
+    return response.text
+
+
+def generate_with_images(
+    prompt: str,
+    image_paths: list[str],
+    model: str | None = None,
+) -> str:
+    """Send a multimodal prompt with local image files and return text."""
+    client = get_client()
+    resolved_model = _resolve_vision_model(model)
+    response = client.models.generate_content(
+        model=resolved_model,
+        contents=_image_contents(prompt, image_paths),
+        config=types.GenerateContentConfig(
+            thinking_config=_THINKING_MINIMAL,
+        ),
+    )
+    if response.text is None:
+        raise ValueError(f"Gemini ({resolved_model}) returned an empty response")
+    return response.text
+
+
+def generate_json_with_images(
+    prompt: str,
+    schema: dict,
+    image_paths: list[str],
+    model: str | None = None,
+) -> str:
+    """Send a multimodal prompt and return schema-constrained JSON text."""
+    client = get_client()
+    resolved_model = _resolve_vision_model(model)
+    response = client.models.generate_content(
+        model=resolved_model,
+        contents=_image_contents(prompt, image_paths),
+        config=types.GenerateContentConfig(
+            thinking_config=_THINKING_MINIMAL,
+            response_mime_type="application/json",
+            response_schema=schema,
+        ),
+    )
+    if response.text is None:
+        raise ValueError(f"Gemini ({resolved_model}) returned an empty response")
     return response.text
 
 

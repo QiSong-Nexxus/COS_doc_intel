@@ -18,7 +18,8 @@ from .answering import answer_question
 from .outline import parse_outline
 from .pipeline import build_index, load_index
 from .retrieval import RetrievalConfig, Retriever
-from .web_collection import LinkedWebsiteCollector, WebCollector, collect_web_sources
+from .web_collection import (GoogleSearchCollector, WebCollector,
+                             answer_web_search_question)
 
 
 class ReviewApp:
@@ -43,7 +44,7 @@ class ReviewApp:
         self.retriever = Retriever(
             self.chunks, retrieval_config or RetrievalConfig(mode="bm25"),
         )
-        self.web_collector = web_collector or LinkedWebsiteCollector()
+        self.web_collector = web_collector or GoogleSearchCollector(model=model)
         self.top_k = top_k
         self.model = model
         self.verify = verify
@@ -90,11 +91,14 @@ class ReviewApp:
         question = self.question_by_id.get(question_id)
         if not question: raise KeyError(f"Unknown question: {question_id}")
         sources = [chunk for chunk, _ in self.retriever.search(question, self.top_k)]
-        web_sources = collect_web_sources(question, self.web_collector)
-        result = answer_question(
-            question, sources, model=self.model, verify=self.verify,
-            web_sources=web_sources,
-        ).to_dict()
+        if question.data_source == "web search":
+            result = answer_web_search_question(
+                question, sources, collector=self.web_collector, model=self.model,
+            ).to_dict()
+        else:
+            result = answer_question(
+                question, sources, model=self.model, verify=self.verify,
+            ).to_dict()
         with self.lock:
             self.answers[question_id] = result
             ordered = [self.answers[q.id] for q in self.questions if q.id in self.answers]
@@ -159,6 +163,7 @@ def make_handler(app: ReviewApp, static_dir: Path):
                 if static_dir.resolve() not in path.parents: raise PermissionError("Invalid path")
                 body = path.read_bytes()
                 self.send_response(HTTPStatus.OK); self.send_header("Content-Type", mimetypes.guess_type(path)[0] or "application/octet-stream")
+                self.send_header("Cache-Control", "no-cache")
                 self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             except FileNotFoundError: self._error("Not found", HTTPStatus.NOT_FOUND)
             except Exception as exc: self._error(exc)
